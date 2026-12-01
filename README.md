@@ -4,6 +4,10 @@
 
 Open the downloaded `.dmg` and drag **AdShift** into **Applications**. Requires macOS 12 or later and an Apple Silicon Mac.
 
+### [⬇ Download the Windows installer (64-bit)](https://github.com/blukye/Fb-to-Tiktok-adconverter/releases/latest/download/AdShift-Windows-x64-Setup.exe)
+
+Open the downloaded `.exe` and follow the setup wizard to install AdShift.
+
 [All releases and downloads](https://github.com/blukye/Fb-to-Tiktok-adconverter/releases)
 
 <details>
