@@ -1,5 +1,18 @@
 # AdShift
 
+### [⬇ Download the macOS installer (Apple Silicon)](https://github.com/blukye/Fb-to-Tiktok-adconverter/releases/latest/download/AdShift-macOS-Apple-Silicon.dmg)
+
+Open the downloaded `.dmg` and drag **AdShift** into **Applications**. Requires macOS 12 or later and an Apple Silicon Mac.
+
+[All releases and downloads](https://github.com/blukye/Fb-to-Tiktok-adconverter/releases)
+
+<details>
+<summary>If macOS blocks the app</summary>
+
+This build is unsigned. After attempting to open AdShift, go to **System Settings → Privacy & Security → Open Anyway** to approve it.
+
+</details>
+
 A local desktop app that converts Facebook video ads to 1080 × 1920 TikTok videos, using Tauri 2, Rust, React, TypeScript, Tailwind, and bundled FFmpeg.
 
 ## Run
