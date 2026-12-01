@@ -13,7 +13,9 @@ Open the downloaded `.exe` and follow the setup wizard to install AdShift.
 <details>
 <summary>If macOS blocks the app</summary>
 
-This build is unsigned. After attempting to open AdShift, go to **System Settings → Privacy & Security → Open Anyway** to approve it.
+The macOS build uses ad-hoc signing and is not Apple-notarized. After attempting to open AdShift, go to **System Settings → Privacy & Security → Open Anyway** to approve it. See [Tauri’s macOS signing guidance](https://v2.tauri.app/distribute/sign/macos/#ad-hoc-signing).
+
+If an earlier download reported that AdShift was damaged, download the current installer again and replace the old application. The app signature and the copy inside the DMG are now verified before publication.
 
 </details>
 
@@ -46,7 +48,7 @@ npm run setup:ffmpeg
 npm run bundle
 ```
 
-Build on the destination OS. macOS creates `.app` and `.dmg`; Windows creates NSIS `.exe` and `.msi`. Outputs are in `src-tauri/target/release/bundle/`. The GitHub Actions workflow builds macOS and Windows artifacts. Signing/notarization credentials are not configured; builds are unsigned.
+Build on the destination OS. macOS creates `.app` and `.dmg`; Windows creates NSIS `.exe` and `.msi`. Outputs are in `src-tauri/target/release/bundle/`. The GitHub Actions workflow builds macOS and Windows artifacts. macOS builds use ad-hoc signing; `npm run bundle` verifies the app, its bundled executables, and the app inside each DMG. macOS builds are not Apple-notarized, and Windows installers are unsigned. Apple-trusted distribution requires a Developer ID Application certificate and notarization; see the [Tauri signing guide](https://v2.tauri.app/distribute/sign/macos/).
 
 `setup:ffmpeg` copies the host executable from `ffmpeg-static` to the Tauri sidecar directory with its Rust target suffix. Run it again when changing machines/architecture. Cross-compilation requires a matching target binary. System FFmpeg is not required at runtime.
 
