@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import { fittedText, wrapLines } from "../src/captions/text-layout.ts";
 import ffmpeg from "ffmpeg-static";
-import { sentenceBounds } from "../src/captions/layout.ts";
 import { createWorker, PSM } from "tesseract.js";
 import {
   readFileSync,
@@ -96,13 +95,6 @@ function ass(plan) {
     result += `Dialogue: 0,${clock(c.start)},${clock(c.end)},Lift,,0,0,0,,{\\an${style.alignment}\\pos(${style.x},${style.y})}${lines.join("\\N")}\n`;
   }
   return result;
-}
-function repairFilter(bounds, pad = 4) {
-  const x = Math.max(1, Math.min(width - 4, Math.floor(bounds.left * width - pad))),
-    y = Math.max(1, Math.min(height - 4, Math.floor(bounds.top * height - pad))),
-    right = Math.max(x + 2, Math.min(width - 2, Math.ceil(bounds.right * width + pad))),
-    bottom = Math.max(y + 2, Math.min(height - 2, Math.ceil(bounds.bottom * height + pad)));
-  return `delogo=x=${x}:y=${y}:w=${right-x}:h=${bottom-y}`;
 }
 try {
   let plan = planPath
@@ -219,38 +211,18 @@ try {
       join(root, "resources/Montserrat-Bold.ttf"),
       join(work, "Montserrat-Bold.ttf"),
     );
-    let graph = "",
-      stream = "[0:v:0]";
-    if (plan.repair) {
-      graph += `${stream}${repairFilter(sentenceBounds(plan), Math.max(width * 0.018, 7))}[repair];`;
-      stream = "[repair]";
-    }
     const base = readFileSync(join(root, "src-tauri/src/lib.rs"), "utf8").match(
       /const FILL_FILTER: &str =\s*"([^"]+)"/,
     )[1];
-    graph +=
-      base.replace("[0:v:0]", stream).replace(/\[out\]$/, "[framed]") +
-      ";[framed]subtitles=filename=captions.ass:fontsdir=.[out]";
+    const placement = plan.repair || plan.method === "pixels"
+      ? cleanLayer({plan,width,height,input,work,ff}) : null;
+    if (plan.method === "pixels") console.log("Subtitle placement: " + JSON.stringify(placement));
+    const repair = plan.repair ? `movie=filename=repair.mov[repairlayer];[0:v:0][repairlayer]overlay=x=${placement.crop.x}:y=${placement.crop.y}:format=auto:eof_action=pass[clean];` : "";
+    const framed = repair + base.replace("[0:v:0]",plan.repair?"[clean]":"[0:v:0]").replace(/\[out\]$/,"[framed];");
+    let graph = framed + "[framed]subtitles=filename=captions.ass:fontsdir=.[out]";
     if (plan.method === "pixels") {
-      const placement = cleanLayer({ plan, width, height, input, work, ff });
-      console.log("Subtitle placement: " + JSON.stringify(placement));
-      const { x, y, w, h } = placement.crop;
-      if (!placement.spans.length) graph = base;
-      else {
-        const layerW = placement.layerWidth;
-        let repaired = "",
-          stream = "[pixbase]";
-        if (plan.repair) {
-          repaired = `${stream}${repairFilter(placement.bounds)}[pixclean];`;
-          stream = "[pixclean]";
-        }
-        const framed =
-          repaired +
-          base.replace("[0:v:0]", stream).replace(/\[out\]$/, "[pixframed];");
-        graph = framed.replaceAll("[pixbase]", "[0:v:0]") +
-          `movie=filename=layer.mov,scale=${layerW}:-2[pixlayer];` +
-          `[pixframed][pixlayer]overlay=x=${placement.destX}:y=${placement.destY}:format=auto:eof_action=pass[out]`;
-      }
+      graph = !placement.spans.length ? base : framed +
+        `movie=filename=layer.mov,scale=${placement.layerWidth}:-2[layer];[framed][layer]overlay=x=${placement.destX}:y=${placement.destY}:format=auto:eof_action=pass[out]`;
     }
     writeFileSync(join(work, "filter.ffgraph"), graph);
     console.log("Rendering captions and repairing the original text boxes…");

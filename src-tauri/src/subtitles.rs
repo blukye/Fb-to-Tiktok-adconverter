@@ -9,6 +9,8 @@ use std::{
 use tauri_plugin_shell::ShellExt;
 #[path = "caption_matte.rs"]
 mod caption_matte;
+#[path = "subtitle_repair.rs"]
+mod subtitle_repair;
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -651,17 +653,24 @@ pub async fn prepare_render(
     time: Option<f64>,
 ) -> Result<Work, String> {
     let work = prepare(base, plan, width, height)?;
-    if plan.method.as_deref() != Some("pixels") {
+    let pixels = plan.method.as_deref() == Some("pixels");
+    if !pixels && !plan.repair {
         return Ok(work);
     }
-    let (mut x, y, mut w, h) = pixel_crop(plan, width, height);
+    let (mut x, mut y, mut w, mut h) = pixel_crop(plan, width, height);
     let gates = pixel_gates(plan, width, height, x, y, w, h);
-    if gates.is_empty() {
+    if gates.is_empty() && pixels {
+        fs::write(work.0.join("filter.ffgraph"), base).map_err(|e| e.to_string())?;
         return Ok(work);
     }
     if !plan.source_area_manual {
         x = 2;
         w = width - 4;
+    }
+    if plan.repair {
+        let bottom = (y + h + 16).min(height - 2);
+        y = y.saturating_sub(16).max(2);
+        h = bottom - y;
     }
     let observations = plan.detections.iter().flatten().chain(plan.cues.iter());
     let mut hints = Vec::new();
@@ -726,37 +735,54 @@ pub async fn prepare_render(
         glyph_h,
         hints,
     };
+    let repaired = work.0.join("repair.rgba");
+    let repair_enabled = plan.repair;
     let metadata = tauri::async_runtime::spawn_blocking(move || {
-        caption_matte::process(&input, &output, &spec, 0., 30.)
+        let metadata = caption_matte::process(&input, &output, &spec, 0., 30.)?;
+        if repair_enabled {
+            subtitle_repair::process(&input, &output, &repaired, &spec, 30.)?;
+        }
+        Ok::<_, String>(metadata)
     })
     .await
     .map_err(|e| e.to_string())??;
     fs::remove_file(work.0.join("source.rgb")).map_err(|e| e.to_string())?;
-    if metadata.spans.is_empty() {
+    if metadata.spans.is_empty() && pixels {
         fs::remove_file(work.0.join("layer.rgba")).map_err(|e| e.to_string())?;
         fs::write(work.0.join("filter.ffgraph"), base).map_err(|e| e.to_string())?;
         return Ok(work);
     }
-    let mut encode_args = vec![
-        "-hide_banner".into(),
-        "-loglevel".into(),
-        "error".into(),
-        "-nostdin".into(),
-        "-y".into(),
-        "-f".into(),
-        "rawvideo".into(),
-        "-pixel_format".into(),
-        "rgba".into(),
-        "-video_size".into(),
-        format!("{w}x{h}"),
-        "-framerate".into(),
-        "30".into(),
-        "-i".into(),
-        "layer.rgba".into(),
-    ];
-    encode_args.extend(["-c:v".into(), "qtrle".into(), "layer.mov".into()]);
-    run_matte_ffmpeg(app, &work, encode_args).await?;
-    fs::remove_file(work.0.join("layer.rgba")).map_err(|e| e.to_string())?;
+    for name in ["layer", "repair"] {
+        if (name == "repair" && !plan.repair) || (name == "layer" && !pixels) {
+            continue;
+        }
+        run_matte_ffmpeg(
+            app,
+            &work,
+            vec![
+                "-hide_banner".into(),
+                "-loglevel".into(),
+                "error".into(),
+                "-nostdin".into(),
+                "-y".into(),
+                "-f".into(),
+                "rawvideo".into(),
+                "-pixel_format".into(),
+                "rgba".into(),
+                "-video_size".into(),
+                format!("{w}x{h}"),
+                "-framerate".into(),
+                "30".into(),
+                "-i".into(),
+                format!("{name}.rgba"),
+                "-c:v".into(),
+                "qtrle".into(),
+                format!("{name}.mov"),
+            ],
+        )
+        .await?;
+        fs::remove_file(work.0.join(format!("{name}.rgba"))).map_err(|e| e.to_string())?;
+    }
     let mut repair = String::new();
     let mut stream = "[0:v:0]".to_string();
     let bounds = (
@@ -765,24 +791,27 @@ pub async fn prepare_render(
         (metadata.bounds[2] as f64 + x as f64) / width as f64,
         (metadata.bounds[3] as f64 + y as f64) / height as f64,
     );
-    // Source repair is independent of foreground detection. A weak frame or a
-    // subtitle transition must never briefly expose the original burned-in text.
-    if plan.repair {
-        repair.push_str(&format!(
-            "{stream}{}[clean];",
-            repair_filter(bounds, width, height, 4.)
-        ));
-        stream = "[clean]".into();
-    }
-    let framed = base.replacen("[0:v:0]", &stream, 1);
-    let placement = pixel_placement_bounds(plan, width, height, x, y, w, bounds);
     let movie_time = if let Some(t) = time {
         format!("trim=start={t:.4},setpts=PTS-STARTPTS+{t:.4}/TB,")
     } else {
         String::new()
     };
-    let graph = format!("{repair}{}[framed];movie=filename=layer.mov,{movie_time}scale={}:-2[layer];[framed][layer]overlay=x={}:y={}:format=auto:eof_action=pass[out]",
-        framed.trim_end_matches("[out]"),placement.0,placement.1,placement.2);
+    // The local repair holds neighboring confirmed masks across detection gaps.
+    if plan.repair {
+        repair = format!("movie=filename=repair.mov,{movie_time}null[repairlayer];{stream}[repairlayer]overlay=x={x}:y={y}:format=auto:eof_action=pass[clean];");
+        stream = "[clean]".into();
+    }
+    let framed = base.replacen("[0:v:0]", &stream, 1);
+    let graph = if pixels {
+        let placement = pixel_placement_bounds(plan, width, height, x, y, w, bounds);
+        format!("{repair}{}[framed];movie=filename=layer.mov,{movie_time}scale={}:-2[layer];[framed][layer]overlay=x={}:y={}:format=auto:eof_action=pass[out]",
+            framed.trim_end_matches("[out]"),placement.0,placement.1,placement.2)
+    } else {
+        format!(
+            "{repair}{}[framed];[framed]subtitles=filename=captions.ass:fontsdir=.[out]",
+            framed.trim_end_matches("[out]")
+        )
+    };
     fs::write(work.0.join("filter.ffgraph"), graph).map_err(|e| e.to_string())?;
     Ok(work)
 }
