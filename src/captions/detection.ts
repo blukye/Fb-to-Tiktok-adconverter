@@ -1,3 +1,4 @@
+import { boxBounds } from "./layout.ts";
 import { decode, encode } from "fast-png";
 import type { Worker, Line } from "tesseract.js";
 export type CaptionWord = {
@@ -81,7 +82,7 @@ function uniformText(image: string): string {
   const png = decode(bytes);
   const channels = png.channels;
   if (png.depth !== 8 || channels < 3) return image;
-  for (let y = Math.floor(png.height * 0.5); y < png.height; y++)
+  for (let y = Math.floor(png.height * ((0.72 - 0.55) / 0.45)); y < png.height; y++)
     for (let x = 0; x < png.width; x++) {
       const i = (y * png.width + x) * channels,
         r = png.data[i],
@@ -142,7 +143,7 @@ export async function analyzeFrames(
         const center = (line.bbox.x0 + line.bbox.x1) / 2 / frame.width;
         return (
           line.confidence >= 65 &&
-          letters >= 4 &&
+          (letters >= 4 || (letters >= 2 && line.confidence >= 85 && Math.abs(center - 0.5) <= 0.16)) &&
           y > 0.72 &&
           height > 0.012 &&
           height < 0.085 &&
@@ -228,12 +229,21 @@ export async function analyzeFrames(
     }
     progress(index + 1, frames.length);
   }
-  if (!cues.length) return cues;
-  let strongest = cues[0],
-    support = -1;
-  for (const candidate of cues) {
+  // A short OCR fragment can be a reflection or a label. Let it vote
+  // for the caption row only with support across time or from a nearby line.
+  const longerCues = cues.filter(cue => normalize(cue.text).length >= 4);
+  const supported = cues.filter(cue =>
+    normalize(cue.text).length >= 4 ||
+    cue.end - cue.start > step * 1.5 ||
+    longerCues.some(other =>
+      Math.abs(other.y + other.h / 2 - cue.y - cue.h / 2) < 0.025 &&
+      other.start <= cue.end + 0.5 && other.end >= cue.start - 0.5)
+  );
+  if (!supported.length) return [];
+  let strongest = supported[0], support = -1;
+  for (const candidate of supported) {
     const center = candidate.y + candidate.h / 2;
-    const score = cues
+    const score = supported
       .filter((c) => Math.abs(c.y + c.h / 2 - center) < 0.025)
       .reduce((sum, c) => sum + Math.min(1, c.end - c.start) * c.confidence, 0);
     if (score > support) {
@@ -242,7 +252,7 @@ export async function analyzeFrames(
     }
   }
   const baseline = strongest.y + strongest.h / 2;
-  return cues.filter(
+  return supported.filter(
     (c) =>
       Math.abs(c.y + c.h / 2 - baseline) < 0.035 &&
       c.h >= strongest.h * 0.45 &&
@@ -253,13 +263,11 @@ export async function analyzeFrames(
 export function detectedRegion(cues: CaptionCue[]) {
   const boxes = cues.flatMap((c) => (c.words?.length ? c.words : [c]));
   if (!boxes.length) return { x: 0.1, y: 0.88, w: 0.8, h: 0.11 };
-  let left = Math.max(0.005, Math.min(...boxes.map((b) => b.x)) - 0.012);
-  let right = Math.min(0.995, Math.max(...boxes.map((b) => b.x + b.w)) + 0.012);
-  const top = Math.max(0.6, Math.min(...boxes.map((b) => b.y)) - 0.012);
-  const bottom = Math.min(
-    0.995,
-    Math.max(...boxes.map((b) => b.y + b.h)) + 0.012,
-  );
+  const bounds = boxBounds(boxes);
+  let left = Math.max(0.005, bounds.left - 0.012);
+  let right = Math.min(0.995, bounds.right + 0.012);
+  const top = Math.max(0.6, bounds.top - 0.012);
+  const bottom = Math.min(0.995, bounds.bottom + 0.012);
   if (right - left < 0.12) {
     left = Math.max(0.005, Math.min(0.875, (left + right) / 2 - 0.06));
     right = left + 0.12;

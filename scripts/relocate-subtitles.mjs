@@ -25,6 +25,7 @@ import {
   detectedRegion,
 } from "../src/captions/detection.ts";
 import { subtitlePresence } from "../src/captions/presence.ts";
+import { refineCaptions } from "../src/captions/refine.ts";
 import { cleanLayer } from "./clean-subtitles.mjs";
 const args = process.argv.slice(2);
 if (!args[0] || args.includes("--help")) {
@@ -143,6 +144,7 @@ try {
       },
     );
     plan.detections = subtitlePresence(frames, plan.cues, duration);
+    plan.cues = await refineCaptions(frames, plan.cues, plan.detections, worker, console.log);
     plan.region = detectedRegion(
       plan.detections.length ? plan.detections : plan.cues,
     );

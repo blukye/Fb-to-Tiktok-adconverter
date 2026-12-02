@@ -24,7 +24,7 @@ try {
     "-i",
     "sine=frequency=440",
     "-vf",
-    "drawbox=x=0:y=450:w=720:h=200:color=0xc53030:t=fill,drawbox=x=80:y=830:w=20:h=30:color=black:t=fill,drawbox=x=85:y=835:w=10:h=20:color=white:t=fill,drawbox=x=545:y=830:w=20:h=30:color=black:t=fill,drawbox=x=550:y=835:w=10:h=20:color=white:t=fill,drawbox=x=210:y=820:w=300:h=60:color=0x9400c9:t=fill:enable='lt(t,0.7)',drawtext=fontfile=resources/Montserrat-Bold.ttf:text='HELLO WORLD':fontcolor=white:fontsize=32:borderw=3:bordercolor=black:x=(w-text_w)/2:y=h-65:enable='lt(t,0.7)'",
+    "drawbox=x=0:y=450:w=720:h=200:color=0xc53030:t=fill,drawbox=x=80:y=830:w=20:h=30:color=black:t=fill,drawbox=x=85:y=835:w=10:h=20:color=white:t=fill,drawbox=x=545:y=830:w=20:h=30:color=black:t=fill,drawbox=x=550:y=835:w=10:h=20:color=white:t=fill,drawbox=x=210:y=820:w=300:h=60:color=0x9400c9:t=fill:enable='lt(t,0.7)',drawtext=fontfile=resources/Montserrat-Bold.ttf:text='HELLO WORLD':fontcolor=white:fontsize=32:borderw=3:bordercolor=black:x=(w-text_w)/2:y=h-65:enable='lt(t,0.7)',drawbox=x=350:y=840:w=20:h=16:color=lime:t=fill:enable='gt(t,1.05)'",
     "-t",
     "1.5",
     "-c:v",
@@ -175,6 +175,10 @@ try {
     "rgb24",
     "pipe:1",
   ]);
+  // A new detail appears at the former subtitle position after a long pause.
+  const backgroundDetail = (1810 * 1080 + 540) * 3;
+  assert.ok(later[backgroundDetail + 1] > 170 && later[backgroundDetail] < 80,
+    "A stale subtitle mask erased product detail during a caption-free interval");
   let unexpected = 0;
   for (let y = 1050; y < 1300; y++)
     for (let x = 75; x < 900; x++) {

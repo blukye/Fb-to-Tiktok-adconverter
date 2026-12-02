@@ -1,3 +1,4 @@
+import { refineCaptions } from "./refine";
 import { subtitlePresence } from "./presence";
 import { createWorker, PSM } from "tesseract.js";
 import { isTauri, invoke } from "@tauri-apps/api/core";
@@ -47,7 +48,8 @@ export async function scanVideo(
       (done, total) => progress(`Reading subtitles ${done} / ${total}`),
       signal,
     );
-    return { cues, detections: subtitlePresence(frames, cues, duration) };
+    const detections = subtitlePresence(frames, cues, duration);
+    return { cues: await refineCaptions(frames, cues, detections, worker, progress, signal), detections };
   } finally {
     signal.removeEventListener("abort", abort);
     if (!terminated) {

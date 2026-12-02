@@ -9,12 +9,18 @@ export function sentenceBounds(plan: CaptionPlan): Bounds {
   const cues = [...(plan.detections ?? []), ...plan.cues];
   const boxes = cues.flatMap((c) => (c.words?.length ? c.words : [c]));
   if (!boxes.length) return { left: 0.1, top: 0.9, right: 0.9, bottom: 0.985 };
-  return {
-    left: Math.min(...boxes.map((b) => b.x)),
-    top: Math.min(...boxes.map((b) => b.y)),
-    right: Math.max(...boxes.map((b) => b.x + b.w)),
-    bottom: Math.max(...boxes.map((b) => b.y + b.h)),
-  };
+  return boxBounds(boxes);
+}
+
+export function boxBounds(boxes: { x: number; y: number; w: number; h: number }[]): Bounds {
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+  for (const box of boxes) {
+    left = Math.min(left, box.x);
+    top = Math.min(top, box.y);
+    right = Math.max(right, box.x + box.w);
+    bottom = Math.max(bottom, box.y + box.h);
+  }
+  return { left, top, right, bottom };
 }
 export function pixelPlacement(
   plan: CaptionPlan,
