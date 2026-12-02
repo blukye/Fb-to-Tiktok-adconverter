@@ -341,10 +341,17 @@ pub fn inpaint(rgb: &[u8], seed: &[bool], w: usize, h: usize) -> Vec<u8> {
         .zip(rows.iter().min())
         .map(|(bottom, top)| bottom - top + 1)
         .unwrap_or(1);
-    inpaint_text(rgb, seed, w, h, height as f64)
+    inpaint_text(rgb, seed, w, h, height as f64, None)
 }
 
-fn inpaint_text(rgb: &[u8], seed: &[bool], w: usize, h: usize, text_height: f64) -> Vec<u8> {
+fn inpaint_text(
+    rgb: &[u8],
+    seed: &[bool],
+    w: usize,
+    h: usize,
+    text_height: f64,
+    reference: Option<&mut Vec<u8>>,
+) -> Vec<u8> {
     let mut rgba = vec![0; w * h * 4];
     if !seed.iter().any(|&v| v) {
         return rgba;
@@ -368,6 +375,10 @@ fn inpaint_text(rgb: &[u8], seed: &[bool], w: usize, h: usize, text_height: f64)
     let known: Vec<bool> = outside.iter().map(|&d| d as f64 >= feather_end).collect();
     let order: Vec<usize> = (0..w * h).filter(|&i| !known[i]).collect();
     let mut colors = harmonic(rgb, &known, w, h);
+    // Keep an untextured reference before copying spatial or temporal detail.
+    if let Some(reference) = reference {
+        reference.clone_from(&colors);
+    }
     continue_vertical_edges(rgb, &known, &mut colors, w, h);
     restore_spatial_texture(rgb, &known, &mut colors, w, h);
     let detail = colors.clone();
@@ -537,6 +548,28 @@ fn restore_matching_detail(
     }
 }
 
+// Detail recovery must not introduce dark lettering or misaligned edges
+// that disagree with the smooth background fill. This test is independent of
+// line width and connectivity and never changes coverage or feathering.
+fn reject_dark_contamination(patch: &mut [u8], reference: &[u8]) {
+    if reference.len() != patch.len() / 4 * 3 {
+        return;
+    }
+    let luma = |p: &[u8]| 0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32;
+    for (pixel, background) in patch.chunks_exact_mut(4).zip(reference.chunks_exact(3)) {
+        if pixel[3] == 0 {
+            continue;
+        }
+        let difference = luma(background) - luma(pixel);
+        let t = ((difference - 16.) / 20.).clamp(0., 1.);
+        let weight = t * t * (3. - 2. * t);
+        for c in 0..3 {
+            pixel[c] =
+                (pixel[c] as f32 + (background[c] as f32 - pixel[c] as f32) * weight).round() as u8;
+        }
+    }
+}
+
 // A copied edge can become a thin black streak when neighboring frames do
 // not align perfectly. Replace only dark strokes surrounded by agreeing,
 // lighter pixels. Wide shadows and all pixels outside the repair stay intact.
@@ -673,6 +706,7 @@ pub fn process(
                 let mut rgb = vec![0; pixels * 3];
                 let mut donor_rgb = vec![0; pixels * 3];
                 let mut best = vec![0.0; pixels];
+                let mut reference = Vec::new();
                 let mut rgba = vec![0; pixels * 4];
                 let mut cache: HashMap<usize, Vec<bool>> = HashMap::new();
                 for i in (worker..count).step_by(workers) {
@@ -706,8 +740,14 @@ pub fn process(
                     }
                     // Hold neighboring confirmed silhouettes across detection
                     // gaps; source text must never flash through a missed frame.
-                    let mut repaired =
-                        inpaint_text(&rgb, &mask, spec.width, spec.height, spec.glyph_h);
+                    let mut repaired = inpaint_text(
+                        &rgb,
+                        &mask,
+                        spec.width,
+                        spec.height,
+                        spec.glyph_h,
+                        Some(&mut reference),
+                    );
                     if !selected.is_empty() {
                         // Only borrow from frames with confirmed subtitles. An empty
                         // matte could also mean that the detector missed the text.
@@ -741,6 +781,7 @@ pub fn process(
                         }
                     }
                     remove_dark_streaks(&rgb, &mut repaired, spec.width, spec.height, spec.glyph_h);
+                    reject_dark_contamination(&mut repaired, &reference);
                     best.fill(0.0);
                     dst.seek(SeekFrom::Start((i * pixels * 4) as u64))
                         .map_err(|e| e.to_string())?;
@@ -763,6 +804,47 @@ pub fn process(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_wide_connected_fragments_without_changing_the_blur_mask() {
+        let (w, h) = (64, 48);
+        let mut reference = vec![170; w * h * 3];
+        let mut patch = vec![0; w * h * 4];
+        for y in 4..44 {
+            for x in 4..60 {
+                let p = y * w + x;
+                let shadow = (40..58).contains(&x);
+                let value = if shadow { 20 } else { 170 };
+                reference[p * 3..p * 3 + 3].fill(value);
+                patch[p * 4..p * 4 + 3].fill(value);
+                patch[p * 4 + 3] = if x < 8 { 96 } else { 255 };
+                // Wide, connected L-shaped outline fragments evade a thin-line filter.
+                if (12..22).contains(&x) || ((20..28).contains(&y) && x < 38) {
+                    patch[p * 4..p * 4 + 3].fill(15);
+                }
+            }
+        }
+        let alpha: Vec<_> = patch.chunks_exact(4).map(|p| p[3]).collect();
+        let outside = patch[..w * 4].to_vec();
+        reject_dark_contamination(&mut patch, &reference);
+        assert_eq!(&patch[(16 * w + 16) * 4..(16 * w + 16) * 4 + 3], &[170; 3]);
+        assert_eq!(patch[(24 * w + 30) * 4], 170, "Connected fragment survived");
+        assert_eq!(
+            patch[(24 * w + 50) * 4],
+            20,
+            "Existing broad shadow was changed"
+        );
+        assert_eq!(
+            patch[(30 * w + 30) * 4],
+            170,
+            "Unaffected repair color changed"
+        );
+        assert_eq!(
+            alpha,
+            patch.chunks_exact(4).map(|p| p[3]).collect::<Vec<_>>()
+        );
+        assert_eq!(outside, patch[..w * 4]);
+    }
 
     #[test]
     fn removes_thin_black_streaks_but_preserves_broad_shadows_and_the_mask() {
@@ -895,7 +977,7 @@ mod tests {
                 rgb[(y * w + x) * 3..(y * w + x) * 3 + 3].fill(0);
             }
         }
-        let patch = inpaint_text(&rgb, &text, w, h, 20.);
+        let patch = inpaint_text(&rgb, &text, w, h, 20., None);
         for p in 0..w * h {
             let (x, y) = (p % w, p / w);
             let inside = (15..45).contains(&x) || (95..125).contains(&x);
