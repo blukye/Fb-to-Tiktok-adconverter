@@ -69,6 +69,10 @@ fn bright(r: u8, g: u8, b: u8) -> bool {
     r.min(g).min(b) > 145
         || (g > 135 && b > 135 && (r as f64) < g.min(b) as f64 * 0.82)
         || (r > 160 && g > 145 && (b as f64) < r.min(g) as f64 * 0.72)
+        || (r > 160 && (g as f64) < r as f64 * 0.72 && (b as f64) < r as f64 * 0.78)
+        || (g > 135 && (r as f64) < g as f64 * 0.7 && (b as f64) < g as f64 * 0.85)
+        || (r > 210 && b > 150 && (g as f64) < r as f64 * 0.62 && r as f64 >= b as f64 * 0.92)
+        || (b > 175 && r < 110 && g < 140)
 }
 fn dark(rgb: &[u8], i: usize) -> bool {
     let p = &rgb[i * 3..i * 3 + 3];
@@ -228,7 +232,9 @@ fn frame(rgb: &[u8], spec: &Spec, time: f64, references: &[&[u8]]) -> Vec<u8> {
     let mut bodies = candidates
         .into_iter()
         .filter(|p| {
-            p.h as f64 >= body_h * 0.23
+            // Short colored reflections can share the row's baseline. They
+            // are not letter bodies; detached accents are handled below.
+            p.h as f64 >= body_h * 0.45
                 && (p.y + p.h) as f64 >= baseline - body_h * 0.3
                 && (p.y + p.h) as f64 <= baseline + body_h * 0.2
         })
@@ -552,4 +558,47 @@ pub fn process(
         bounds = [0, 0, 0, 0]
     }
     Ok(Metadata { bounds, spans })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_short_colored_reflections_beside_real_letter_bodies() {
+        let (w, h) = (120, 50);
+        let mut rgb = vec![80; w * h * 3];
+        let mut rectangle = |x: usize, y: usize, width: usize, height: usize, color: [u8; 3]| {
+            for yy in y..y + height {
+                for xx in x..x + width {
+                    rgb[(yy * w + xx) * 3..(yy * w + xx) * 3 + 3].copy_from_slice(&color);
+                }
+            }
+        };
+        for x in [40, 58, 76] {
+            rectangle(x - 2, 10, 14, 28, [0; 3]);
+            rectangle(x, 12, 10, 24, [255; 3]);
+        }
+        // A warm reflection, outlined by a dark object, sharing the baseline.
+        rectangle(20, 27, 12, 11, [0; 3]);
+        rectangle(22, 29, 8, 7, [210, 105, 70]);
+        let spec = Spec {
+            width: w,
+            height: h,
+            glyph_h: 24.,
+            hints: vec![Hint {
+                start: 0.,
+                end: 1.,
+                x: 40.,
+                y: 12.,
+                w: 46.,
+                h: 24.,
+                glyph: false,
+                letters: letters("ABC"),
+            }],
+        };
+        let matte = frame(&rgb, &spec, 0.5, &[&rgb]);
+        assert!((27..38).all(|y| (20..32).all(|x| matte[(y * w + x) * 4 + 3] == 0)));
+        assert!((12..36).all(|y| matte[(y * w + 44) * 4 + 3] == 255));
+    }
 }

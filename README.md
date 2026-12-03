@@ -63,10 +63,22 @@ node scripts/test-video.mjs
 node scripts/test-caption-edges.mjs
 node scripts/test-caption-marks.mjs
 node scripts/test-caption-video.mjs
+node scripts/test-caption-colors.mjs
+node scripts/test-caption-detection.mjs
 npx playwright test --workers=1
 ```
 
 The video check generates `adshift-fixture.mp4` in the system temporary folder and tests all three Rust export filter graphs. The UI test expects that fixture, a Vite server on port 1420, and Chrome installed.
+
+The color regression checks automatic detection of nine fill colors and 16 export cases covering light/dark/colored backgrounds, thick outlines, short OCR gaps, and 1080p input. It checks every exported frame for source-letter remnants, checks relocated colors, and verifies that product detail outside the subtitles stays clear. It runs in both platform builds.
+
+To download and retest the four reference Facebook ads locally, install yt-dlp and run:
+
+```sh
+node scripts/test-real-subtitles.mjs output/ad-tests --prepare
+```
+
+This creates fresh scans and exports in a new local subfolder and writes a timestamped residual-word report. It checks near caption starts and ends as well as midpoints, using an existing reference scan when available so a missed detection cannot silently remove a test case. The footage is not committed or uploaded. These sampled OCR checks complement the frame-by-frame synthetic tests and visual review.
 
 ## Third-party notices
 

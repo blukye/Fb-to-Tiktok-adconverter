@@ -362,12 +362,15 @@ fn inpaint_text(
     // Include the original dark stroke in the text footprint before adding
     // the requested margin. A stroke is part of the subtitle itself.
     let near = distance(seed, w, h);
-    let stroke_radius = (text_height * 0.35 * 10.).min(65.);
+    let stroke_radius = text_height * 0.35 * 10.;
     let lettering: Vec<bool> = near
         .iter()
         .enumerate()
         .map(|(i, &d)| {
-            d <= 20 || (d as f64 <= stroke_radius && rgb[i * 3..i * 3 + 3].iter().all(|&c| c < 180))
+            d <= 20
+                || (d as f64 <= stroke_radius
+                    && (rgb[i * 3..i * 3 + 3].iter().all(|&c| c < 180)
+                        || rgb[i * 3..i * 3 + 3].iter().all(|&c| c > 225)))
         })
         .collect();
     let outside = distance(&lettering, w, h);
@@ -623,27 +626,30 @@ fn remove_dark_streaks(source: &[u8], patch: &mut [u8], w: usize, h: usize, text
     }
 }
 
-fn hint_mask(spec: &Spec, time: f64) -> Vec<bool> {
-    let mut mask = vec![false; spec.width * spec.height];
-    let words: Vec<_> = spec
-        .hints
-        .iter()
-        .filter(|b| !b.glyph && !b.letters.is_empty())
-        .collect();
-    for b in words
-        .iter()
-        .filter(|b| time >= b.start - 0.2 && time <= b.end + 0.2)
-    {
-        let x = (b.x.floor() as isize).clamp(0, spec.width as isize) as usize;
-        let y = (b.y.floor() as isize).clamp(0, spec.height as isize) as usize;
-        let right = ((b.x + b.w).ceil() as isize).clamp(0, spec.width as isize) as usize;
-        let bottom = ((b.y + b.h).ceil() as isize).clamp(0, spec.height as isize) as usize;
+// Cover the complete OCR word independently from the lifted glyphs. An
+// outline-only matte can look complete while leaving colored strokes exposed.
+fn cover_ocr_words(mask: &mut [bool], spec: &Spec, time: f64) {
+    for word in spec.hints.iter().filter(|b| {
+        !b.glyph && !b.letters.is_empty() && time >= b.start - 0.2 && time <= b.end + 0.2
+    }) {
+        let x = (word.x.floor() as isize).clamp(0, spec.width as isize) as usize;
+        let y = (word.y.floor() as isize).clamp(0, spec.height as isize) as usize;
+        let right = ((word.x + word.w).ceil() as isize).clamp(0, spec.width as isize) as usize;
+        let bottom = ((word.y + word.h).ceil() as isize).clamp(0, spec.height as isize) as usize;
+        if right <= x || bottom <= y {
+            continue;
+        }
         for yy in y..bottom {
             for xx in x..right {
                 mask[yy * spec.width + xx] = true;
             }
         }
     }
+}
+
+fn hint_mask(spec: &Spec, time: f64) -> Vec<bool> {
+    let mut mask = vec![false; spec.width * spec.height];
+    cover_ocr_words(&mut mask, spec, time);
     mask
 }
 
@@ -738,6 +744,7 @@ pub fn process(
                             *a |= *b;
                         }
                     }
+                    cover_ocr_words(&mut mask, spec, i as f64 / fps);
                     // Hold neighboring confirmed silhouettes across detection
                     // gaps; source text must never flash through a missed frame.
                     let mut repaired = inpaint_text(
@@ -763,8 +770,9 @@ pub fn process(
                                 .seek(SeekFrom::Start((j * pixels * 4) as u64))
                                 .map_err(|e| e.to_string())?;
                             masks.read_exact(&mut rgba).map_err(|e| e.to_string())?;
-                            let donor_mask: Vec<_> =
+                            let mut donor_mask: Vec<_> =
                                 rgba.chunks_exact(4).map(|p| p[3] > 16).collect();
+                            cover_ocr_words(&mut donor_mask, spec, j as f64 / fps);
                             let safe = distance(&donor_mask, w, h);
                             src.seek(SeekFrom::Start((j * pixels * 3) as u64))
                                 .map_err(|e| e.to_string())?;
@@ -804,6 +812,52 @@ pub fn process(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn covers_a_missed_colored_word_during_partial_detections_and_short_ocr_gaps() {
+        let mut spec = Spec {
+            width: 120,
+            height: 40,
+            glyph_h: 16.,
+            hints: vec![
+                super::super::caption_matte::Hint {
+                    start: 0.,
+                    end: 0.2,
+                    x: 60.,
+                    y: 10.,
+                    w: 40.,
+                    h: 16.,
+                    glyph: false,
+                    letters: vec!['T', 'E', 'X', 'T'],
+                },
+                super::super::caption_matte::Hint {
+                    start: 0.55,
+                    end: 0.7,
+                    x: 60.,
+                    y: 10.,
+                    w: 40.,
+                    h: 16.,
+                    glyph: false,
+                    letters: vec!['T', 'E', 'X', 'T'],
+                },
+            ],
+        };
+        for time in [0.1, 0.3, 0.5, 0.65] {
+            let mut mask = vec![false; 120 * 40];
+            mask[15 * 120 + 15] = true;
+            cover_ocr_words(&mut mask, &spec, time);
+            assert!(mask[15 * 120 + 15]);
+            assert!((10..26).all(|y| (60..100).all(|x| mask[y * 120 + x])));
+            assert!(!mask[15 * 120 + 45], "Gap between the words was covered");
+        }
+        assert!(!hint_mask(&spec, 1.2).iter().any(|&v| v));
+        spec.hints[0].glyph = true;
+        spec.hints[1].glyph = true;
+        assert!(
+            !hint_mask(&spec, 0.1).iter().any(|&v| v),
+            "Glyph hints alone became opaque rectangles"
+        );
+    }
 
     #[test]
     fn rejects_wide_connected_fragments_without_changing_the_blur_mask() {

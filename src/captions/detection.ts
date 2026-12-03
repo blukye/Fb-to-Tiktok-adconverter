@@ -1,3 +1,4 @@
+import { captionFill } from "./colors.ts";
 import { boxBounds } from "./layout.ts";
 import { decode, encode } from "fast-png";
 import type { Worker, Line } from "tesseract.js";
@@ -82,25 +83,24 @@ function uniformText(image: string): string {
   const png = decode(bytes);
   const channels = png.channels;
   if (png.depth !== 8 || channels < 3) return image;
-  for (let y = Math.floor(png.height * ((0.72 - 0.55) / 0.45)); y < png.height; y++)
+  for (
+    let y = Math.floor(png.height * ((0.72 - 0.55) / 0.45));
+    y < png.height;
+    y++
+  )
     for (let x = 0; x < png.width; x++) {
       const i = (y * png.width + x) * channels,
         r = png.data[i],
         g = png.data[i + 1],
         b = png.data[i + 2];
       const min = Math.min(r, g, b),
-        max = Math.max(r, g, b),
-        mid = r + g + b - min - max;
-      if (
-        0.2126 * r + 0.7152 * g + 0.0722 * b > 130 &&
-        max > 180 &&
-        max - min > 85 &&
-        (mid > 165 || max - min > 170)
-      ) {
-        png.data[i] = 255;
-        png.data[i + 1] = 255;
-        png.data[i + 2] = 255;
-      }
+        max = Math.max(r, g, b);
+      // Normalize antialiased color fringes too. Leaving a dark red edge
+      // around a whitened fill can make OCR drop an otherwise clear letter.
+      const value = captionFill(r, g, b) && max - min > 85 ? 255 : max;
+      png.data[i] = value;
+      png.data[i + 1] = value;
+      png.data[i + 2] = value;
     }
   const result = encode(png);
   let binary = "";
@@ -120,21 +120,60 @@ export async function analyzeFrames(
   for (let index = 0; index < frames.length; index++) {
     if (signal?.aborted) throw new DOMException("Scan cancelled", "AbortError");
     const frame = frames[index];
-    let onAbort: (() => void) | undefined;
-    const recognition = worker.recognize(
-      uniformText(frame.image),
-      {},
-      { blocks: true },
-    );
-    const aborted = new Promise<never>((_, reject) => {
-      onAbort = () => reject(new DOMException("Scan cancelled", "AbortError"));
-      signal?.addEventListener("abort", onAbort, { once: true });
-    });
-    const { data } = await Promise.race([recognition, aborted]).finally(() => {
-      if (onAbort) signal?.removeEventListener("abort", onAbort);
-    });
+    const image = uniformText(frame.image);
+    const recognize = async (rectangle?: {
+      left: number;
+      top: number;
+      width: number;
+      height: number;
+    }) => {
+      if (signal?.aborted)
+        throw new DOMException("Scan cancelled", "AbortError");
+      let onAbort: (() => void) | undefined;
+      const recognition = worker.recognize(
+        image,
+        rectangle ? { rectangle } : {},
+        { blocks: true },
+      );
+      const aborted = new Promise<never>((_, reject) => {
+        onAbort = () =>
+          reject(new DOMException("Scan cancelled", "AbortError"));
+        signal?.addEventListener("abort", onAbort, { once: true });
+      });
+      return Promise.race([recognition, aborted]).finally(() => {
+        if (onAbort) signal?.removeEventListener("abort", onAbort);
+      });
+    };
+    const { data } = await recognize();
     const lines: Line[] =
       data.blocks?.flatMap((b) => b.paragraphs.flatMap((p) => p.lines)) ?? [];
+    // A colored outline can lower a whole line's confidence. Retry only an
+    // already observed subtitle-sized line, with generous surrounding space.
+    // Accept it only when the independent reading agrees at higher confidence.
+    for (const line of lines
+      .filter(
+        (l) =>
+          l.confidence < 65 &&
+          normalize(l.text).length >= 6 &&
+          l.bbox.y0 / frame.height > (0.72 - 0.55) / 0.45 &&
+          (l.bbox.y1 - l.bbox.y0) / frame.height > 0.012 / 0.45 &&
+          (l.bbox.y1 - l.bbox.y0) / frame.height < 0.085 / 0.45,
+      )
+      .slice(0, 3)) {
+      const pad = Math.max(12, Math.ceil((line.bbox.y1 - line.bbox.y0) * 0.7));
+      const left = Math.max(0, line.bbox.x0 - pad);
+      const top = Math.max(0, line.bbox.y0 - pad);
+      const { data: retry } = await recognize({
+        left,
+        top,
+        width: Math.min(frame.width, line.bbox.x1 + pad) - left,
+        height: Math.min(frame.height, line.bbox.y1 + pad) - top,
+      });
+      const agreed = retry.blocks
+        ?.flatMap((b) => b.paragraphs.flatMap((p) => p.lines))
+        .find((l) => l.confidence >= 65 && similar(l.text, line.text));
+      if (agreed) Object.assign(line, agreed);
+    }
     const candidates = lines
       .filter((line) => {
         const letters = (line.text.match(/\p{L}/gu) || []).length;
@@ -143,7 +182,10 @@ export async function analyzeFrames(
         const center = (line.bbox.x0 + line.bbox.x1) / 2 / frame.width;
         return (
           line.confidence >= 65 &&
-          (letters >= 4 || (letters >= 2 && line.confidence >= 85 && Math.abs(center - 0.5) <= 0.16)) &&
+          (letters >= 4 ||
+            (letters >= 2 &&
+              line.confidence >= 85 &&
+              Math.abs(center - 0.5) <= 0.16)) &&
           y > 0.72 &&
           height > 0.012 &&
           height < 0.085 &&
@@ -231,16 +273,21 @@ export async function analyzeFrames(
   }
   // A short OCR fragment can be a reflection or a label. Let it vote
   // for the caption row only with support across time or from a nearby line.
-  const longerCues = cues.filter(cue => normalize(cue.text).length >= 4);
-  const supported = cues.filter(cue =>
-    normalize(cue.text).length >= 4 ||
-    cue.end - cue.start > step * 1.5 ||
-    longerCues.some(other =>
-      Math.abs(other.y + other.h / 2 - cue.y - cue.h / 2) < 0.025 &&
-      other.start <= cue.end + 0.5 && other.end >= cue.start - 0.5)
+  const longerCues = cues.filter((cue) => normalize(cue.text).length >= 4);
+  const supported = cues.filter(
+    (cue) =>
+      normalize(cue.text).length >= 4 ||
+      cue.end - cue.start > step * 1.5 ||
+      longerCues.some(
+        (other) =>
+          Math.abs(other.y + other.h / 2 - cue.y - cue.h / 2) < 0.025 &&
+          other.start <= cue.end + 0.5 &&
+          other.end >= cue.start - 0.5,
+      ),
   );
   if (!supported.length) return [];
-  let strongest = supported[0], support = -1;
+  let strongest = supported[0],
+    support = -1;
   for (const candidate of supported) {
     const center = candidate.y + candidate.h / 2;
     const score = supported

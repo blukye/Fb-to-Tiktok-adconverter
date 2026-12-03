@@ -1,3 +1,4 @@
+import { captionFill } from "./colors.ts";
 import { decode, encode } from "fast-png";
 import { PSM, type Worker } from "tesseract.js";
 import type { CaptionCue, CaptionWord, ScanFrame } from "./detection";
@@ -73,11 +74,7 @@ function cleanLine({ frame, cue, glyphs }: Observation) {
         const r = png.data[i],
           g = png.data[i + 1],
           b = png.data[i + 2];
-        if (
-          Math.min(r, g, b) > 160 ||
-          (g > 150 && b > 150 && r < g * 0.8) ||
-          (r > 170 && g > 150 && b < r * 0.8)
-        ) {
+        if (captionFill(r, g, b)) {
           const offset = (y - top + pad) * width + (x - left) * 2 + pad;
           data[offset] = data[offset + 1] = 0;
           ink++;

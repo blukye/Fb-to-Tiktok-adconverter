@@ -1,3 +1,4 @@
+import { captionFill } from "./colors.ts";
 import { decode } from "fast-png";
 import type { CaptionCue, CaptionWord, ScanFrame } from "./detection";
 type Part = { x: number; y: number; w: number; h: number; area: number };
@@ -52,12 +53,7 @@ export function subtitlePresence(
           r = data[i],
           g = data[i + 1],
           b = data[i + 2];
-        if (
-          Math.min(r, g, b) > 160 ||
-          (g > 150 && b > 150 && r < g * 0.8) ||
-          (r > 170 && g > 150 && b < r * 0.8)
-        )
-          bright[(y - top) * width + x] = 1;
+        if (captionFill(r, g, b)) bright[(y - top) * width + x] = 1;
         if (r >= 70 && b >= 85 && g < 90 && b > g * 1.3 && r > g * 1.3)
           purple[(y - top) * width + x] = 1;
       }

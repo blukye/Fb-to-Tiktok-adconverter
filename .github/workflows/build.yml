@@ -20,6 +20,7 @@ jobs:
       - run: npm ci
       - run: npm run setup:ffmpeg
       - run: node scripts/test-caption-detection.mjs
+      - run: node scripts/test-caption-colors.mjs
       - run: cargo test --release --manifest-path src-tauri/Cargo.toml
       - run: npm run bundle
       - uses: actions/upload-artifact@v4
