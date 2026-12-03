@@ -177,6 +177,47 @@ fn stable_mark(p: &Part, reference: &[u8], w: usize, h: usize) -> bool {
         && (cy / count as f64 - own_y).abs() < 0.8
 }
 fn frame(rgb: &[u8], spec: &Spec, time: f64, references: &[&[u8]]) -> Vec<u8> {
+    let gh = spec.glyph_h.max(4.);
+    let mut hints = spec
+        .hints
+        .iter()
+        .filter(|b| {
+            time >= b.start - 0.09 && time < b.end + 0.09 && b.h >= gh * 0.4 && b.h <= gh * 1.9
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    hints.sort_by(|a, b| (a.y + a.h).total_cmp(&(b.y + b.h)));
+    let mut rows: Vec<Vec<Hint>> = Vec::new();
+    for hint in hints {
+        if let Some(row) = rows.last_mut().filter(|row| {
+            hint.y + hint.h - median(row.iter().map(|b| b.y + b.h).collect()) < gh * 0.65
+        }) {
+            row.push(hint);
+        } else {
+            rows.push(vec![hint]);
+        }
+    }
+    if rows.len() <= 1 {
+        return frame_row(rgb, spec, time, references);
+    }
+    let mut out = vec![0; spec.width * spec.height * 4];
+    for hints in rows {
+        let row_spec = Spec {
+            width: spec.width,
+            height: spec.height,
+            glyph_h: gh,
+            hints,
+        };
+        let row = frame_row(rgb, &row_spec, time, references);
+        for (dst, src) in out.chunks_exact_mut(4).zip(row.chunks_exact(4)) {
+            if src[3] > dst[3] {
+                dst.copy_from_slice(src);
+            }
+        }
+    }
+    out
+}
+fn frame_row(rgb: &[u8], spec: &Spec, time: f64, references: &[&[u8]]) -> Vec<u8> {
     let (w, h) = (spec.width, spec.height);
     let mut out = vec![0; w * h * 4];
     let active = spec

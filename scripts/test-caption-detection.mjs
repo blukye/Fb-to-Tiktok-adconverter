@@ -110,6 +110,86 @@ console.log(
   "Focused OCR retries recover agreeing readings, reject conflicting text, and remain cancellable.",
 );
 
+let movingIndex = 0;
+const movingFrames = Array.from({ length: 12 }, (_, i) => ({
+  time: i / 4,
+  width: 100,
+  height: 100,
+  image,
+}));
+const moving = await analyzeFrames(
+  movingFrames,
+  3,
+  {
+    recognize: async () => {
+      const group = Math.floor(movingIndex++ / 4);
+      const y = [45, 55, 85][group];
+      const word = {
+        text: ["NORMAL", "PERFECT", "LABEL"][group],
+        confidence: 95,
+        bbox: { x0: 32, x1: 68, y0: y, y1: y + 12 },
+      };
+      return {
+        data: {
+          blocks: [{ paragraphs: [{ lines: [{ ...word, words: [word] }] }] }],
+        },
+      };
+    },
+  },
+  () => {},
+);
+assert.deepEqual(
+  moving.map((c) => c.text),
+  ["NORMAL", "PERFECT"],
+);
+console.log(
+  "Repeated captions moving below the main row stay detected; distant labels stay excluded.",
+);
+
+let stackedIndex = 0;
+const stacked = await analyzeFrames(
+  movingFrames.slice(0, 8),
+  2,
+  {
+    recognize: async () => {
+      const row = (text, y, h) => ({
+        text,
+        confidence: 95,
+        bbox: { x0: 32, x1: 68, y0: y, y1: y + h },
+      });
+      const words =
+        stackedIndex++ < 4
+          ? [row("NORMAL", 45, 12)]
+          : [row("MORE", 30, 10), row("PERFECT", 48, 10)];
+      return {
+        data: {
+          blocks: [
+            {
+              paragraphs: [
+                {
+                  lines: words.map((word) => ({
+                    ...word,
+                    confidence: word.text === "MORE" ? 37 : 95,
+                    words: [word],
+                  })),
+                },
+              ],
+            },
+          ],
+        },
+      };
+    },
+  },
+  () => {},
+);
+assert.deepEqual(
+  stacked.map((c) => c.text),
+  ["NORMAL", "MORE PERFECT"],
+);
+console.log(
+  "Two-line captions retain the upper row above the usual detection band.",
+);
+
 const { refineCaptions } = await import("../src/captions/refine.ts");
 const observations = [0, 0.125, 0.25].map((time) => ({
   time,

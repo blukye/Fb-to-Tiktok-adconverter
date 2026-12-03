@@ -155,7 +155,7 @@ export async function analyzeFrames(
         (l) =>
           l.confidence < 65 &&
           normalize(l.text).length >= 6 &&
-          l.bbox.y0 / frame.height > (0.72 - 0.55) / 0.45 &&
+          l.bbox.y0 / frame.height > (0.65 - 0.55) / 0.45 &&
           (l.bbox.y1 - l.bbox.y0) / frame.height > 0.012 / 0.45 &&
           (l.bbox.y1 - l.bbox.y0) / frame.height < 0.085 / 0.45,
       )
@@ -181,12 +181,17 @@ export async function analyzeFrames(
         const height = (0.45 * (line.bbox.y1 - line.bbox.y0)) / frame.height;
         const center = (line.bbox.x0 + line.bbox.x1) / 2 / frame.width;
         return (
-          line.confidence >= 65 &&
+          (line.confidence >= 65 ||
+            line.words.some(
+              (word) =>
+                word.confidence >= 90 &&
+                (word.text.match(/\p{L}/gu) || []).length >= 4,
+            )) &&
           (letters >= 4 ||
             (letters >= 2 &&
               line.confidence >= 85 &&
               Math.abs(center - 0.5) <= 0.16)) &&
-          y > 0.72 &&
+          y > 0.65 &&
           height > 0.012 &&
           height < 0.085 &&
           center > 0.18 &&
@@ -194,7 +199,12 @@ export async function analyzeFrames(
         );
       })
       .sort((a, b) => b.bbox.y1 - a.bbox.y1);
-    if (candidates.length) {
+    // The lower line establishes that this is a subtitle block. A second
+    // line can sit above the usual row while still belonging to that block.
+    if (
+      candidates.length &&
+      candidates.some((l) => 0.55 + (0.45 * l.bbox.y0) / frame.height > 0.72)
+    ) {
       const bottom = candidates[0];
       const selected = candidates
         .filter(
@@ -299,11 +309,24 @@ export async function analyzeFrames(
     }
   }
   const baseline = strongest.y + strongest.h / 2;
+  const bodyHeight = (c: CaptionCue) => {
+    const heights = (c.words?.length ? c.words : [c])
+      .map((w) => w.h)
+      .sort((a, b) => a - b);
+    return heights[Math.floor(heights.length / 2)];
+  };
   return supported.filter(
     (c) =>
-      Math.abs(c.y + c.h / 2 - baseline) < 0.035 &&
-      c.h >= strongest.h * 0.45 &&
-      c.h <= strongest.h * 1.9,
+      (Math.abs(c.y + c.h / 2 - baseline) < 0.035 ||
+        // Animated captions can settle one letter-height below the main row.
+        // Keep a repeated, confident reading rather than dropping the whole
+        // word when the rest of the ad establishes a slightly higher baseline.
+        (c.confidence >= 90 &&
+          c.end - c.start >= step * 2 &&
+          Math.abs(c.y + c.h / 2 - baseline) <
+            Math.min(0.075, Math.max(c.h, strongest.h) * 1.1))) &&
+      bodyHeight(c) >= bodyHeight(strongest) * 0.45 &&
+      bodyHeight(c) <= bodyHeight(strongest) * 1.9,
   );
 }
 

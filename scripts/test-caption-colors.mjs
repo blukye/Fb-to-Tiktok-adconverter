@@ -27,6 +27,8 @@ const cases = [
   { color: "cyan", scale: 1.5 },
   { color: "white", outline: 8 },
   { color: "black", outline: 8 },
+  { color: "cyan", lines: 2 },
+  { color: "red", lines: 2 },
 ];
 try {
   for (const [index, fixture] of cases.entries()) {
@@ -42,7 +44,7 @@ try {
       "-i",
       `color=c=${bg}:s=720x900:r=12`,
       "-vf",
-      `drawbox=x=330:y=700:w=20:h=16:color=white:t=fill,drawtext=fontfile=resources/Montserrat-Bold.ttf:text='ALB':fontcolor=white:fontsize=32:borderw=${fixture.outline ?? 3}:bordercolor=black:x=225:y=830,drawtext=fontfile=resources/Montserrat-Bold.ttf:text='TEXT':fontcolor=${color}:fontsize=32:borderw=${fixture.outline ?? 3}:bordercolor=${color === "black" ? "white" : "black"}:x=305:y=830${fixture.scale ? ",scale=1080:1350" : ""}`,
+      `drawbox=x=330:y=700:w=20:h=16:color=white:t=fill,drawtext=fontfile=resources/Montserrat-Bold.ttf:text='ALB':fontcolor=white:fontsize=32:borderw=${fixture.outline ?? 3}:bordercolor=black:x=225:y=830,drawtext=fontfile=resources/Montserrat-Bold.ttf:text='TEXT':fontcolor=${color}:fontsize=32:borderw=${fixture.outline ?? 3}:bordercolor=${color === "black" ? "white" : "black"}:x=305:y=830${fixture.lines ? ",drawtext=fontfile=resources/Montserrat-Bold.ttf:text='MORE':fontcolor=white:fontsize=32:borderw=3:bordercolor=black:x=225:y=780" : ""}${fixture.scale ? ",scale=1080:1350" : ""}`,
       "-t",
       "0.7",
       "-c:v",
@@ -90,6 +92,8 @@ try {
         h: 34 / 900,
       },
     ];
+    if (fixture.lines)
+      words.unshift({ ...words[0], text: "MORE", y: 780 / 900, w: 110 / 720 });
     writeFileSync(
       plan,
       JSON.stringify({
@@ -119,16 +123,16 @@ try {
         ],
       }),
     );
-    execFileSync(
+    const renderLog = execFileSync(
       process.execPath,
       ["scripts/relocate-subtitles.mjs", source, "--out", out, "--plan", plan],
-      { stdio: "pipe" },
+      { stdio: "pipe", encoding: "utf8" },
     );
     const raw = run([
       "-i",
       out,
       "-vf",
-      "crop=450:85:225:1760",
+      fixture.lines ? "crop=450:220:225:1640" : "crop=450:85:225:1760",
       "-pix_fmt",
       "rgb24",
       "-f",
@@ -165,7 +169,7 @@ try {
       "-frames:v",
       "1",
       "-vf",
-      "crop=450:250:500:950",
+      fixture.lines ? "crop=1080:900:0:500" : "crop=450:250:500:950",
       "-pix_fmt",
       "rgb24",
       "-f",
@@ -177,6 +181,69 @@ try {
       if (palette[color].every((v, c) => Math.abs(moved[i + c] - v) < 55))
         styled++;
     assert.ok(styled > 150, color + ": relocated word lost its fill color");
+    if (fixture.lines) {
+      const placement = JSON.parse(
+        renderLog.match(/Subtitle placement: (.+)/)[1],
+      );
+      const original = run([
+        "-i",
+        source,
+        "-frames:v",
+        "1",
+        "-pix_fmt",
+        "rgb24",
+        "-f",
+        "rawvideo",
+        "-",
+      ]);
+      const exported = run([
+        "-i",
+        out,
+        "-frames:v",
+        "1",
+        "-pix_fmt",
+        "rgb24",
+        "-f",
+        "rawvideo",
+        "-",
+      ]);
+      const sx = placement.layerWidth / placement.crop.w;
+      const sy =
+        (Math.round((placement.crop.h * sx) / 2) * 2) / placement.crop.h;
+      for (const [label, x, y, width, fill] of [
+        ["upper", 225, 780, 180, [255, 255, 255]],
+        ["lower white", 225, 830, 70, [255, 255, 255]],
+        ["lower color", 305, 830, 110, palette[color]],
+      ]) {
+        let total = 0,
+          retained = 0;
+        for (let yy = y; yy < y + 34; yy++)
+          for (let xx = x; xx < x + width; xx++) {
+            const i = (yy * 720 + xx) * 3;
+            if (!fill.every((v, c) => Math.abs(original[i + c] - v) < 45))
+              continue;
+            total++;
+            const tx = Math.round(
+              placement.destX + (xx - placement.crop.x) * sx,
+            );
+            const ty = Math.round(
+              placement.destY + (yy - placement.crop.y) * sy,
+            );
+            let found = false;
+            for (let dy = -2; dy <= 2; dy++)
+              for (let dx = -2; dx <= 2; dx++) {
+                const j = ((ty + dy) * 1080 + tx + dx) * 3;
+                if (fill.every((v, c) => Math.abs(exported[j + c] - v) < 70))
+                  found = true;
+              }
+            if (found) retained++;
+          }
+        assert.ok(
+          total > 200 && retained / total > 0.97,
+          `${label} line lost source strokes: ${retained}/${total}`,
+        );
+      }
+    }
     const marker = run([
       "-i",
       out,
@@ -193,7 +260,7 @@ try {
       "Product detail outside the subtitles was blurred",
     );
     console.log(
-      `${color}${fixture.background ? " on " + fixture.background : ""}${fixture.scale ? " at 1080p" : ""}: original lettering covered across every exported frame`,
+      `${color}${fixture.lines ? " (two lines)" : ""}${fixture.background ? " on " + fixture.background : ""}${fixture.scale ? " at 1080p" : ""}: original lettering covered across every exported frame`,
     );
   }
 } finally {

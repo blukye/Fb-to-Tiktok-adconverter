@@ -74,6 +74,21 @@ if (prepare)
       ],
       { stdio: "inherit" },
     );
+    if (id === "1099865496207287") {
+      const scanned = JSON.parse(readFileSync(plan));
+      assert.ok(
+        [14.5, 15.25].every((time) =>
+          scanned.cues.some(
+            (c) =>
+              /PERFECT/i.test(c.text) &&
+              /SPECTACULOAS/i.test(c.text) &&
+              c.start <= time &&
+              c.end > time,
+          ),
+        ),
+        "The two-line SPECTACULOASA E / PERFECT caption was dropped from the scan.",
+      );
+    }
   }
 const worker = await createWorker("eng+ron", 1, {
   langPath: resolve("public/ocr"),
@@ -103,6 +118,21 @@ try {
       ),
     );
     const rows = [];
+    // The original reference scan missed the upper line of this caption.
+    if (
+      id === "1099865496207287" &&
+      !plan.cues.some((c) => /SPECTACULOAS/i.test(c.text))
+    ) {
+      plan.cues.push({
+        start: 14.375,
+        end: 15.5625,
+        text: "SPECTACULOASĂ",
+        x: 0.263,
+        y: 0.695,
+        w: 0.46,
+        h: 0.07,
+      });
+    }
     for (const cue of plan.cues.filter(
       (c) => dense || c.end - c.start >= 0.2,
     )) {

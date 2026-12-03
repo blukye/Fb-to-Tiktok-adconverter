@@ -70,7 +70,7 @@ npx playwright test --workers=1
 
 The video check generates `adshift-fixture.mp4` in the system temporary folder and tests all three Rust export filter graphs. The UI test expects that fixture, a Vite server on port 1420, and Chrome installed.
 
-The color regression checks automatic detection of nine fill colors and 16 export cases covering light/dark/colored backgrounds, thick outlines, short OCR gaps, and 1080p input. It checks every exported frame for source-letter remnants, checks relocated colors, and verifies that product detail outside the subtitles stays clear. It runs in both platform builds.
+The color regression checks automatic detection of nine fill colors and 18 export cases covering light/dark/colored backgrounds, thick outlines, short OCR gaps, stacked subtitle lines, and 1080p input. It checks every exported frame for source-letter remnants, checks relocated colors, and verifies that product detail outside the subtitles stays clear. It runs in both platform builds.
 
 To download and retest the four reference Facebook ads locally, install yt-dlp and run:
 
