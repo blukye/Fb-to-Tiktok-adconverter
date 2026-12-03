@@ -80,6 +80,8 @@ node scripts/test-real-subtitles.mjs output/ad-tests --prepare
 
 This creates fresh scans and exports in a new local subfolder and writes a timestamped residual-word report. It checks near caption starts and ends as well as midpoints, using an existing reference scan when available so a missed detection cannot silently remove a test case. The footage is not committed or uploaded. These sampled OCR checks complement the frame-by-frame synthetic tests and visual review.
 
+Add `--dense` to check the repaired area at 30 frames per second throughout the reference caption intervals, including short captions. This longer check skips the old exports and requires residual OCR words to have a plausible size for the original lettering, avoiding tiny texture readings.
+
 ## Third-party notices
 
 Montserrat is bundled locally (SIL Open Font License). Lucide icons use ISC. FFmpeg builds supplied by `ffmpeg-static` include GPL components, including libx264. Consult the package licenses, [binary provider and corresponding source](https://github.com/eugeneware/ffmpeg-static), and [FFmpeg licensing](https://ffmpeg.org/legal.html) before distribution. Include required notices and corresponding source when distributing binaries.

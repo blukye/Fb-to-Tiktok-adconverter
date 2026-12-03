@@ -14,12 +14,17 @@ const directory = resolve(
   process.argv.slice(2).find((a) => !a.startsWith("--")) ?? "output/ad-tests",
 );
 const prepare = process.argv.includes("--prepare");
+const dense = process.argv.includes("--dense");
 const afterStage = process.env.ADSHIFT_AFTER_STAGE ?? "after";
 mkdirSync(directory, { recursive: true });
 const generatedDirectory = prepare
   ? mkdtempSync(join(directory, "verified-"))
   : resolve(process.env.ADSHIFT_AFTER_DIRECTORY ?? directory);
 const plansDirectory = prepare ? generatedDirectory : directory;
+const reportPath = join(
+  generatedDirectory,
+  dense ? "residual-report-30fps.json" : "residual-report.json",
+);
 const ids = [
   "1350985520578511",
   "1099865496207287",
@@ -98,14 +103,27 @@ try {
       ),
     );
     const rows = [];
-    for (const cue of plan.cues.filter((c) => c.end - c.start >= 0.2)) {
-      for (const time of new Set([
-        cue.start + 0.04,
-        (cue.start + cue.end) / 2,
-        cue.end - 0.04,
-      ])) {
+    for (const cue of plan.cues.filter(
+      (c) => dense || c.end - c.start >= 0.2,
+    )) {
+      const times = dense
+        ? Array.from(
+            {
+              length: Math.max(
+                0,
+                Math.ceil(cue.end * 30) - Math.ceil(cue.start * 30),
+              ),
+            },
+            (_, i) => (Math.ceil(cue.start * 30) + i) / 30,
+          )
+        : [cue.start + 0.04, (cue.start + cue.end) / 2, cue.end - 0.04];
+      for (const time of new Set(times)) {
         const matches = {};
         for (const stage of ["before", "after"]) {
+          if (dense && stage === "before") {
+            matches.before = [];
+            continue;
+          }
           const video = join(
             stage === "after" ? generatedDirectory : directory,
             `${id}-${stage === "after" ? afterStage : stage}.mp4`,
@@ -153,9 +171,24 @@ try {
               .filter((w) => w.length >= 2),
           );
           matches[stage] = words
-            .filter(
-              (w) => w.confidence >= 70 && original.has(normalize(w.text)),
-            )
+            .filter((w) => {
+              const expected = cue.words?.filter(
+                (word) => normalize(word.text) === normalize(w.text),
+              );
+              const expectedHeight =
+                Math.min(
+                  ...(expected?.length
+                    ? expected.map((word) => word.h)
+                    : [cue.h]),
+                ) * 1920;
+              // Texture can be read as a tiny two-letter word. A residual
+              // must also have a plausible size for the source lettering.
+              return (
+                w.confidence >= 70 &&
+                original.has(normalize(w.text)) &&
+                w.bbox.y1 - w.bbox.y0 >= expectedHeight * 0.4
+              );
+            })
             .map((w) => ({ text: w.text, confidence: w.confidence }));
           if (matches[stage].length) {
             const folder = join(generatedDirectory, "residuals");
@@ -171,6 +204,7 @@ try {
     }
     report.push({
       id,
+      comparedBefore: !dense,
       frames: rows.length,
       before: rows.filter((r) => r.before.length).length,
       after: rows.filter((r) => r.after.length).length,
@@ -185,16 +219,15 @@ try {
       }),
     );
   }
-  writeFileSync(
-    join(generatedDirectory, "residual-report.json"),
-    JSON.stringify(report, null, 2),
-  );
+  writeFileSync(reportPath, JSON.stringify(report, null, 2));
   assert.ok(
     report.every((r) => r.after === 0),
     "Readable source words remain. Inspect residual-report.json and the saved frames.",
   );
-  console.log("All four ads passed the sampled repaired-area OCR check.");
-  console.log("Report:", join(generatedDirectory, "residual-report.json"));
+  console.log(
+    `All four ads passed the ${dense ? "30fps caption-interval" : "sampled"} repaired-area OCR check.`,
+  );
+  console.log("Report:", reportPath);
 } finally {
   await worker.terminate();
 }
